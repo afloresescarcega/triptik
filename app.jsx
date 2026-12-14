@@ -174,7 +174,7 @@ function parseHN(html) {
   const out = [];
   let inline = [];
   const flush = () => { if (inline.length) { out.push(paragraph(inline, out.length)); inline = []; } };
-  for (const n of [...doc.body.childNodes]) {
+  for (const n of doc.body.childNodes) {
     const tag = n.nodeType === 1 ? n.tagName.toLowerCase() : "";
     if (tag === "p") { flush(); out.push(paragraph([...n.childNodes], out.length)); }
     else if (tag === "pre") { flush(); out.push(<pre key={out.length}>{inlineNodes([...n.childNodes], `pre${out.length}`)}</pre>); }
@@ -262,7 +262,7 @@ function saveSeen(s) { try { localStorage.setItem(SEEN_KEY, JSON.stringify([...s
 
 // A reply counts as visited once you've descended into it (its kids were shown).
 function wasVisited(node, seen) {
-  return !!(node && node.kids && node.kids.some(k => seen.has(String(k))));
+  return !!node?.kids?.some(k => seen.has(String(k)));
 }
 
 // ─── App ────────────────────────────────────────────────────────────────────
@@ -281,7 +281,7 @@ function App() {
   // Opening a story pushes a history entry, so the phone's back gesture
   // returns to the library instead of leaving the site.
   useEffect(() => {
-    const onPop = () => setStoryId((history.state && history.state.triptik) || null);
+    const onPop = () => setStoryId(history.state?.triptik || null);
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -290,7 +290,7 @@ function App() {
     setStoryId(id);
   }, []);
   const exit = useCallback(() => {
-    if (history.state && history.state.triptik) history.back();
+    if (history.state?.triptik) history.back();
     else setStoryId(null);
   }, []);
 
@@ -610,7 +610,7 @@ function Navigator({ storyId, seen, setSeen, onExit }) {
     setPath(newPath);
   }, [path.length]);
 
-  const totalComments = (story && story.descendants) || 0;
+  const totalComments = story?.descendants || 0;
   const pct = totalComments ? Math.min(100, Math.round((threadSeen.size / totalComments) * 100)) : 0;
   const pctLabel = pct === 0 && threadSeen.size > 0 ? "<1" : pct;
   const hot = isMobile ? pressed : focus;
@@ -651,13 +651,10 @@ function Navigator({ storyId, seen, setSeen, onExit }) {
                 onDescend={() => descendInto(id)}
                 onExpand={node ? () => setPreview(node) : null}
               />
-            ) : side === "left" ? (
-              <div className="entry empty">{
-                !current ? "" : path.length === 1 ? "No comments yet" : "No replies to this comment"
-              }</div>
-            ) : leftChildId ? (
-              <div className="entry empty">{childIds.length === 1 ? "Only one reply" : "End of replies"}</div>
-            ) : <div style={{ flex: 1 }} />}
+            ) : (
+              <EmptySlot side={side} current={current} isRoot={path.length === 1}
+                         hasLeft={!!leftChildId} count={childIds.length} />
+            )}
           </ChildSlot>
         ))}
       </div>
@@ -683,7 +680,7 @@ function Navigator({ storyId, seen, setSeen, onExit }) {
         </div>
       </footer>
 
-      {exitHint && <div className="exit-tip" role="status">Press Esc again to leave</div>}
+      {exitHint && <output className="exit-tip">Press Esc again to leave</output>}
 
       {preview && (
         <PreviewSheet node={preview}
@@ -692,6 +689,20 @@ function Navigator({ storyId, seen, setSeen, onExit }) {
       )}
     </div>
   );
+}
+
+function emptySlotText({ side, current, isRoot, hasLeft, count }) {
+  if (side === "left") {
+    if (!current) return "";
+    return isRoot ? "No comments yet" : "No replies to this comment";
+  }
+  if (!hasLeft) return null;
+  return count === 1 ? "Only one reply" : "End of replies";
+}
+function EmptySlot(props) {
+  const text = emptySlotText(props);
+  if (text === null) return <div style={{ flex: 1 }} />;
+  return <div className="entry empty">{text}</div>;
 }
 
 // ─── Lineage bar ────────────────────────────────────────────────────────────
@@ -720,7 +731,9 @@ function Lineage({ path, onJump, onExit, armed }) {
 }
 function Gen({ id, isStory, isLast, onClick }) {
   const { item } = useItem(id);
-  const label = isStory ? "Story" : item ? (item.by || "deleted") : "…";
+  let label = "…";
+  if (isStory) label = "Story";
+  else if (item) label = item.by || "deleted";
   return (
     <button className={cls("gen", isLast ? "here" : "link")} disabled={isLast} onClick={onClick}
             aria-current={isLast ? "location" : undefined}>
@@ -733,7 +746,7 @@ function Gen({ id, isStory, isLast, onClick }) {
 function Pager({ pairStart, total, canPrev, canNext, onPrev, onNext }) {
   const from = pairStart + 1, to = Math.min(total, pairStart + 2);
   return (
-    <div className="pager" role="group" aria-label="Sibling replies">
+    <fieldset className="pager" aria-label="Sibling replies">
       <button className="btn" onClick={onPrev} disabled={!canPrev} aria-label="Previous two replies">
         <Icon name="prev" />
       </button>
@@ -743,7 +756,7 @@ function Pager({ pairStart, total, canPrev, canNext, onPrev, onNext }) {
       <button className="btn" onClick={onNext} disabled={!canNext} aria-label="Next two replies">
         <Icon name="next" />
       </button>
-    </div>
+    </fieldset>
   );
 }
 
@@ -754,7 +767,7 @@ function ParentSlot({ children, isMobile, canAscend, onAscend }) {
   const startRef = useRef(null);
   const ref = useRef(null);
   const atTop = () => {
-    const scroller = ref.current && ref.current.querySelector('[data-cell-body="1"]');
+    const scroller = ref.current?.querySelector('[data-cell-body="1"]');
     return !scroller || scroller.scrollTop <= 0;
   };
   const handlers = isMobile ? {
@@ -791,7 +804,7 @@ function ChildSlot({ children, isMobile, onHover, onPress, onLongPress }) {
       if (onLongPress) timerRef.current = setTimeout(() => {
         firedRef.current = true;
         onPress(false);
-        if (navigator.vibrate) try { navigator.vibrate(12); } catch {}
+        try { navigator.vibrate?.(12); } catch {}
         onLongPress();
       }, 480);
     },
@@ -861,8 +874,15 @@ function ParentEntry({ node }) {
 
 function ChildEntry({ node, hot, isMobile, visited, order, total, onDescend, onExpand }) {
   const n = node ? (node.kids || []).length : 0;
+  const onDescendKey = (e) => {
+    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onDescend();
+  };
   return (
     <div className={cls("entry child", hot && "hot")} onClick={onDescend}
+         role="button" tabIndex={0} onKeyDown={onDescendKey}
          aria-label={node ? `Reply ${order} of ${total}, by ${node.by || "deleted"}` : undefined}>
       <EntryHead node={node} aside={!isMobile ? `${order} of ${total}` : null}>
         {isMobile && onExpand && (
@@ -877,15 +897,20 @@ function ChildEntry({ node, hot, isMobile, visited, order, total, onDescend, onE
         <NodeText node={node} />
       </div>
       <div className={cls("entry-foot", node && !n && "leaf")}>
-        {!node ? <span className="skel" style={{ width: 70 }} />
-          : n ? (
-            <>
-              <span className="num">{plural(n, "reply", "replies")}{visited && <span className="seen"> · seen</span>}</span>
-              <Icon name="down" className="icon sm" />
-            </>
-          ) : <span>No replies</span>}
+        <EntryFoot node={node} n={n} visited={visited} />
       </div>
     </div>
+  );
+}
+
+function EntryFoot({ node, n, visited }) {
+  if (!node) return <span className="skel" style={{ width: 70 }} />;
+  if (!n) return <span>No replies</span>;
+  return (
+    <>
+      <span className="num">{plural(n, "reply", "replies")}{visited && <span className="seen"> · seen</span>}</span>
+      <Icon name="down" className="icon sm" />
+    </>
   );
 }
 
@@ -918,9 +943,9 @@ function PreviewSheet({ node, onClose, onOpen }) {
   }, [onClose]);
   const n = (node.kids || []).length;
   return (
-    <div className="sheet-scrim" onClick={onClose} onTouchStart={stop} onTouchEnd={stop}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-label={`Reply by ${node.by || "deleted"}`}
-           onClick={stop}>
+    <div className="sheet-scrim" role="presentation" onTouchStart={stop} onTouchEnd={stop}
+         onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label={`Reply by ${node.by || "deleted"}`}>
         <div className="sheet-grip" aria-hidden="true" />
         <div className="sheet-head">
           <span className="by">{node.by || "[deleted]"}</span>

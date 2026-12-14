@@ -80,7 +80,7 @@
     }
 
     /* ─── Base ───────────────────────────────────────────────────────── */
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--rule-2) transparent; }
     html, body, #root { height: 100%; margin: 0; }
     body {
       background: var(--paper); color: var(--ink);
@@ -101,7 +101,6 @@
     .icon { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
     .icon.sm { width: 14px; height: 14px; stroke-width: 2; }
 
-    * { scrollbar-width: thin; scrollbar-color: var(--rule-2) transparent; }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: var(--rule-2); border-radius: 3px; }
@@ -312,7 +311,7 @@
     .btn:active:not(:disabled) { background: var(--paper-2); }
     .btn:disabled { color: var(--rule-2); }
     .btn.up { justify-self: start; padding-left: 8px; }
-    .pager { display: flex; align-items: center; border: 1px solid var(--rule-2); border-radius: 2px; height: 44px; }
+    .pager { display: flex; align-items: center; border: 1px solid var(--rule-2); border-radius: 2px; height: 44px; margin: 0; padding: 0; min-width: 0; }
     .pager .btn { height: 42px; width: 46px; padding: 0; }
     .pager-label { min-width: 78px; text-align: center; font-size: 13px; color: var(--ink-2); padding: 0 2px; line-height: 1.15; }
     .pager-label b { display: block; color: var(--ink); font-size: 14px; font-weight: 650; }
