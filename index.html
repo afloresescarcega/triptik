@@ -243,7 +243,7 @@
       overflow-wrap: break-word;
     }
     .entry-foot {
-      flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      flex: none; display: flex; width: 100%; text-align: left; align-items: center; justify-content: space-between; gap: 6px;
       min-height: 38px; padding: 0 10px; border-top: 1px solid var(--rule);
       font-size: 12.5px; font-weight: 600; color: var(--ink);
     }
@@ -345,9 +345,16 @@
     }
 
     /* Preview sheet */
-    .sheet-scrim { position: fixed; inset: 0; z-index: 50; background: var(--scrim); display: flex; align-items: flex-end; justify-content: center; animation: fade 180ms var(--ease); }
+    .sheet-dialog {
+      position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+      margin: 0; padding: 0; border: 0; background: transparent; color: inherit; overflow: hidden;
+    }
+    .sheet-dialog[open] { display: flex; align-items: flex-end; justify-content: center; }
+    .sheet-dialog::backdrop { background: var(--scrim, rgba(22, 21, 15, 0.42)); animation: fade 180ms var(--ease); }
+    .sheet-scrim { position: absolute; inset: 0; cursor: default; }
+    .sheet-scrim:focus-visible { outline: none; }
     .sheet {
-      width: 100%; max-width: 720px; max-height: 86dvh; display: flex; flex-direction: column;
+      position: relative; z-index: 1; width: 100%; max-width: 720px; max-height: 86dvh; display: flex; flex-direction: column;
       background: var(--paper); color: var(--ink); border-radius: 12px 12px 0 0;
       box-shadow: 0 -8px 32px rgba(0,0,0,0.18);
       animation: sheet-in 260ms var(--ease);

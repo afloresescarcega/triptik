@@ -435,15 +435,64 @@ function StoryRow({ id, rank, selected, visited, rowRef, onHover, onOpen }) {
   );
 }
 
+function readJSON(key) {
+  try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; }
+}
+
+function readProgress(seenCount, total) {
+  const pct = total ? Math.min(100, Math.round((seenCount / total) * 100)) : 0;
+  return { pct, pctLabel: pct === 0 && seenCount > 0 ? "<1" : pct };
+}
+
+// Map a keydown to a navigator command, or null when the key isn't ours.
+const NAV_KEYS = {
+  arrowdown: "descend", s: "descend", j: "descend", " ": "descend", enter: "descend",
+  arrowup: "ascend", w: "ascend", k: "ascend", backspace: "ascend",
+  arrowleft: "left", a: "left", h: "left",
+  arrowright: "right", d: "right", l: "right",
+  escape: "exit",
+};
+function navKeyCommand(e) {
+  const tag = e.target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return null;
+  const k = e.key.toLowerCase();
+  // Let buttons and links handle their own activation keys.
+  if ((tag === "BUTTON" || tag === "A") && (k === "enter" || k === " ")) return null;
+  return Object.hasOwn(NAV_KEYS, k) ? NAV_KEYS[k] : null;
+}
+
+// Mark the visible nodes as seen, both per thread (progress) and globally.
+function addAll(prev, ids) {
+  const next = new Set(prev);
+  for (const id of ids) next.add(id);
+  return next.size === prev.size ? prev : next;
+}
+function useMarkSeen(nodes, { storyId, threadKey, setThreadSeen, setSeen }) {
+  const ids = nodes.filter(Boolean).map(n => String(n.id));
+  const idsKey = ids.join(",");
+  useEffect(() => {
+    if (!ids.length) return;
+    setThreadSeen(prev => {
+      const next = addAll(prev, ids.filter(id => id !== String(storyId)));
+      if (next !== prev) {
+        try { localStorage.setItem(threadKey, JSON.stringify([...next])); } catch {}
+      }
+      return next;
+    });
+    setSeen(prev => {
+      const next = addAll(prev, ids);
+      if (next !== prev) saveSeen(next);
+      return next;
+    });
+  }, [idsKey]);
+}
+
 // ─── Navigator ──────────────────────────────────────────────────────────────
 // `path` is an array of HN ids: [storyId, commentId, ...] from root to current.
 function Navigator({ storyId, seen, setSeen, onExit }) {
   const isMobile = useIsMobile();
   const PATH_KEY = `fsq:path:${storyId}`;
-  const [path, setPath] = useState(() => {
-    try { const raw = localStorage.getItem(PATH_KEY); if (raw) return JSON.parse(raw); } catch {}
-    return [storyId];
-  });
+  const [path, setPath] = useState(() => readJSON(PATH_KEY) || [storyId]);
   useEffect(() => {
     try { localStorage.setItem(PATH_KEY, JSON.stringify(path)); } catch {}
   }, [path]);
@@ -460,15 +509,12 @@ function Navigator({ storyId, seen, setSeen, onExit }) {
 
   // Comments seen in this thread, for the progress meter.
   const THREAD_KEY = `fsq:thread:${storyId}`;
-  const [threadSeen, setThreadSeen] = useState(() => {
-    try { const raw = localStorage.getItem(THREAD_KEY); if (raw) return new Set(JSON.parse(raw)); } catch {}
-    return new Set();
-  });
+  const [threadSeen, setThreadSeen] = useState(() => new Set(readJSON(THREAD_KEY) || []));
   const { item: story } = useItem(storyId);
   const { item: current } = useItem(path[path.length - 1]);
   const { item: parent }  = useItem(path.length > 1 ? path[path.length - 2] : null);
 
-  const childIds = (current && current.kids) || [];
+  const childIds = current?.kids || [];
   const pairStart = page * 2;
   const leftChildId  = childIds[pairStart] || null;
   const rightChildId = childIds[pairStart + 1] || null;
@@ -479,32 +525,10 @@ function Navigator({ storyId, seen, setSeen, onExit }) {
   useEffect(() => {
     prefetch([childIds[pairStart + 2], childIds[pairStart + 3]]);
     const focused = focus === "right" ? rightChild : leftChild;
-    if (focused && focused.kids) prefetch(focused.kids.slice(0, 2));
+    if (focused?.kids) prefetch(focused.kids.slice(0, 2));
   }, [childIds, pairStart, focus, leftChild, rightChild]);
 
-  // Mark visible nodes as seen.
-  useEffect(() => {
-    const ids = [];
-    if (current) ids.push(String(current.id));
-    if (leftChild) ids.push(String(leftChild.id));
-    if (rightChild) ids.push(String(rightChild.id));
-    if (parent) ids.push(String(parent.id));
-    if (!ids.length) return;
-    setThreadSeen(prev => {
-      const next = new Set(prev);
-      for (const id of ids) if (id !== String(storyId)) next.add(id);
-      if (next.size === prev.size) return prev;
-      try { localStorage.setItem(THREAD_KEY, JSON.stringify([...next])); } catch {}
-      return next;
-    });
-    setSeen(prev => {
-      let changed = false;
-      const next = new Set(prev);
-      for (const id of ids) if (!next.has(id)) { next.add(id); changed = true; }
-      if (changed) saveSeen(next);
-      return changed ? next : prev;
-    });
-  }, [current && current.id, leftChild && leftChild.id, rightChild && rightChild.id, parent && parent.id]);
+  useMarkSeen([current, leftChild, rightChild, parent], { storyId, threadKey: THREAD_KEY, setThreadSeen, setSeen });
 
   // Animation flag.
   const [anim, setAnim] = useState(null);
@@ -572,17 +596,13 @@ function Navigator({ storyId, seen, setSeen, onExit }) {
   const [preview, setPreview] = useState(null);
 
   useEffect(() => {
+    const actions = { exit: guardedExit, descend: descendFocused, ascend, left: goLeft, right: goRight };
     const onKey = (e) => {
       if (preview) return; // the sheet handles its own keys
-      const tag = e.target.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      const k = e.key.toLowerCase();
-      if ((tag === "BUTTON" || tag === "A") && (e.key === "Enter" || k === " ")) return;
-      if (e.key === "Escape") { e.preventDefault(); guardedExit(); return; }
-      if (["arrowdown", "s", "j", " "].includes(k) || e.key === "Enter") { e.preventDefault(); descendFocused(); }
-      else if (["arrowup", "w", "k", "backspace"].includes(k)) { e.preventDefault(); ascend(); }
-      else if (["arrowleft", "a", "h"].includes(k)) { e.preventDefault(); goLeft(); }
-      else if (["arrowright", "d", "l"].includes(k)) { e.preventDefault(); goRight(); }
+      const action = actions[navKeyCommand(e)];
+      if (!action) return;
+      e.preventDefault();
+      action();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -611,8 +631,7 @@ function Navigator({ storyId, seen, setSeen, onExit }) {
   }, [path.length]);
 
   const totalComments = story?.descendants || 0;
-  const pct = totalComments ? Math.min(100, Math.round((threadSeen.size / totalComments) * 100)) : 0;
-  const pctLabel = pct === 0 && threadSeen.size > 0 ? "<1" : pct;
+  const { pct, pctLabel } = readProgress(threadSeen.size, totalComments);
   const hot = isMobile ? pressed : focus;
 
   return (
@@ -792,7 +811,7 @@ function ChildSlot({ children, isMobile, onHover, onPress, onLongPress }) {
   const timerRef = useRef(null);
   const startRef = useRef(null);
   const firedRef = useRef(false);
-  const cancel = () => { if (timerRef.current) clearTimeout(timerRef.current); timerRef.current = null; };
+  const cancel = () => { clearTimeout(timerRef.current); timerRef.current = null; };
 
   const handlers = isMobile ? {
     onTouchStart: (e) => {
@@ -874,16 +893,10 @@ function ParentEntry({ node }) {
 
 function ChildEntry({ node, hot, isMobile, visited, order, total, onDescend, onExpand }) {
   const n = node ? (node.kids || []).length : 0;
-  const onDescendKey = (e) => {
-    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-    e.preventDefault();
-    e.stopPropagation();
-    onDescend();
-  };
+  // The footer <button> is the keyboard and screen-reader control. Clicking
+  // anywhere else on the card is a redundant pointer shortcut for it.
   return (
-    <div className={cls("entry child", hot && "hot")} onClick={onDescend}
-         role="button" tabIndex={0} onKeyDown={onDescendKey}
-         aria-label={node ? `Reply ${order} of ${total}, by ${node.by || "deleted"}` : undefined}>
+    <div className={cls("entry child", hot && "hot")} onClick={onDescend}>{/* NOSONAR: redundant pointer target */}
       <EntryHead node={node} aside={!isMobile ? `${order} of ${total}` : null}>
         {isMobile && onExpand && (
           <button className="up-hint" style={{ marginLeft: "auto" }} aria-label="Read full width"
@@ -896,9 +909,11 @@ function ChildEntry({ node, hot, isMobile, visited, order, total, onDescend, onE
       <div className="entry-body" data-cell-body="1">
         <NodeText node={node} />
       </div>
-      <div className={cls("entry-foot", node && !n && "leaf")}>
+      <button type="button" className={cls("entry-foot", node && !n && "leaf")}
+              onClick={(e) => { e.stopPropagation(); onDescend(); }}
+              aria-label={node ? `Open reply ${order} of ${total}, by ${node.by || "deleted"}` : undefined}>
         <EntryFoot node={node} n={n} visited={visited} />
-      </div>
+      </button>
     </div>
   );
 }
@@ -936,16 +951,17 @@ function StoryBody({ node }) {
 
 // ─── Preview sheet (long-press or expand) ───────────────────────────────────
 function PreviewSheet({ node, onClose, onOpen }) {
+  const ref = useRef(null);
   useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    const dialog = ref.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
   const n = (node.kids || []).length;
+  // Escape closes the modal natively; the "close" event syncs our state.
   return (
-    <div className="sheet-scrim" role="presentation" onTouchStart={stop} onTouchEnd={stop}
-         onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-label={`Reply by ${node.by || "deleted"}`}>
+    <dialog ref={ref} className="sheet-dialog" aria-label={`Reply by ${node.by || "deleted"}`}
+            onClose={onClose} onTouchStart={stop} onTouchEnd={stop}>
+      <div className="sheet">
         <div className="sheet-grip" aria-hidden="true" />
         <div className="sheet-head">
           <span className="by">{node.by || "[deleted]"}</span>
@@ -960,7 +976,9 @@ function PreviewSheet({ node, onClose, onOpen }) {
           </button>
         </div>
       </div>
-    </div>
+      {/* Tapping outside the sheet closes it. Last in order so it never takes initial focus. */}
+      <button type="button" className="sheet-scrim" tabIndex={-1} aria-label="Close preview" onClick={onClose} />
+    </dialog>
   );
 }
 
