@@ -128,23 +128,64 @@ function domainOf(url) {
   catch { return ""; }
 }
 
-// Strip HN's HTML out into mostly-plain text but keep paragraph breaks.
-function decodeHtml(s) {
-  if (!s) return "";
-  const t = document.createElement("textarea");
-  t.innerHTML = s;
-  return t.value;
+function ago(unixSec) { const r = relTime(unixSec); return r ? `${r} ago` : ""; }
+function cls(...xs) { return xs.filter(Boolean).join(" "); }
+function stop(e) { e.stopPropagation(); }
+function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
+
+// ─── HN text → React ────────────────────────────────────────────────────────
+// HN sends comment HTML whose first paragraph is bare and later ones open with
+// an unclosed <p>, plus <i>, <a> and <pre><code>. DOMParser builds an inert
+// tree; we rebuild an allowlist of it as React nodes so paragraphs survive and
+// links stay tappable (http/https only).
+function inlineNodes(nodes, keyBase) {
+  return nodes.map((n, i) => toReact(n, `${keyBase}.${i}`));
 }
-function cleanCommentText(html) {
-  if (!html) return "";
-  let s = html
-    .replace(/<\/p>/gi, "\n\n")
-    .replace(/<p>/gi, "")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<i>(.*?)<\/i>/gi, "$1")
-    .replace(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/gi, "$2 ($1)")
-    .replace(/<[^>]+>/g, "");
-  return decodeHtml(s).trim();
+function toReact(n, key) {
+  if (n.nodeType === 3) return n.nodeValue;
+  if (n.nodeType !== 1) return null;
+  const tag = n.tagName.toLowerCase();
+  const kids = inlineNodes([...n.childNodes], key);
+  switch (tag) {
+    case "i": case "em": return <em key={key}>{kids}</em>;
+    case "b": case "strong": return <strong key={key}>{kids}</strong>;
+    case "code": return <code key={key}>{kids}</code>;
+    case "br": return <br key={key}/>;
+    case "a": {
+      const href = n.getAttribute("href") || "";
+      if (!/^https?:\/\//i.test(href)) return <React.Fragment key={key}>{kids}</React.Fragment>;
+      return <a key={key} href={href} target="_blank" rel="noreferrer noopener" onClick={stop}>{kids}</a>;
+    }
+    default: return <React.Fragment key={key}>{kids}</React.Fragment>;
+  }
+}
+function paragraph(nodes, k) {
+  const text = nodes.map(n => n.textContent).join("");
+  if (!text.trim()) return null;
+  return (
+    <p key={k} className={/^\s*>/.test(text) ? "quote" : undefined}>
+      {inlineNodes(nodes, `p${k}`)}
+    </p>
+  );
+}
+function parseHN(html) {
+  if (!html) return [];
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
+  const out = [];
+  let inline = [];
+  const flush = () => { if (inline.length) { out.push(paragraph(inline, out.length)); inline = []; } };
+  for (const n of [...doc.body.childNodes]) {
+    const tag = n.nodeType === 1 ? n.tagName.toLowerCase() : "";
+    if (tag === "p") { flush(); out.push(paragraph([...n.childNodes], out.length)); }
+    else if (tag === "pre") { flush(); out.push(<pre key={out.length}>{inlineNodes([...n.childNodes], `pre${out.length}`)}</pre>); }
+    else inline.push(n);
+  }
+  flush();
+  return out;
+}
+function HNText({ html }) {
+  const blocks = useMemo(() => parseHN(html), [html]);
+  return <div className="prose">{blocks}</div>;
 }
 
 // ─── Viewport hook ──────────────────────────────────────────────────────────
@@ -186,51 +227,32 @@ function prefetch(ids) {
   }
 }
 
-// ─── Theme ──────────────────────────────────────────────────────────────────
-const THEMES = {
-  sketch: {
-    bg: "#f4f0e6", ink: "#1a1a1a", inkSoft: "#5a544a", inkFaint: "#a09a8f",
-    cellBg: "#fcfaf3", cellBgActive: "#f7f1dc",
-    accent: "#d94a2e", accentSoft: "#f7d7ca",
-    headFont: "'Caveat', 'Bradley Hand', cursive",
-    bodyFont: "'Patrick Hand', 'Comic Neue', system-ui, sans-serif",
-    monoFont: "'JetBrains Mono', ui-monospace, monospace",
-    borderStyle: "2.5px solid", cellRadius: 4, strokeStyle: "dashed",
-    shadowOffset: "6px 6px 0", variant: "sketch",
-  },
-  paper: {
-    bg: "#ebe6dc", ink: "#221e18", inkSoft: "#6b6357", inkFaint: "#a89e8f",
-    cellBg: "#f7f2e7", cellBgActive: "#fffaec",
-    accent: "#8c2f1a", accentSoft: "#e8d5cc",
-    headFont: "'Caveat', cursive",
-    bodyFont: "'Kalam', 'Patrick Hand', cursive",
-    monoFont: "'JetBrains Mono', ui-monospace, monospace",
-    borderStyle: "1.5px solid", cellRadius: 2, strokeStyle: "solid",
-    shadowOffset: "3px 3px 0", variant: "paper",
-  },
-  mono: {
-    bg: "#0f0f0f", ink: "#e8e6df", inkSoft: "#8d8a7f", inkFaint: "#5a5750",
-    cellBg: "#1a1a1a", cellBgActive: "#242420",
-    accent: "#e8c547", accentSoft: "#3d3723",
-    headFont: "'JetBrains Mono', ui-monospace, monospace",
-    bodyFont: "'JetBrains Mono', ui-monospace, monospace",
-    monoFont: "'JetBrains Mono', ui-monospace, monospace",
-    borderStyle: "1px solid", cellRadius: 0, strokeStyle: "solid",
-    shadowOffset: "0 0 0", variant: "mono",
-  },
-};
 
-const TWEAK_DEFAULTS = {
-  variant: "sketch",
-  showMinimap: true,
-  showHints: true,
-  showBreadcrumb: true,
-  showProgress: true,
-  animateTransitions: true,
-  gap: 8,
+// ─── Icons (one stroke family, 24px grid) ──────────────────────────────────
+const ICONS = {
+  back: "M15 18l-6-6 6-6",
+  prev: "M15 18l-6-6 6-6",
+  next: "M9 18l6-6-6-6",
+  up: "M12 19V5M5 12l7-7 7 7",
+  down: "M12 5v14M19 12l-7 7-7-7",
+  close: "M6 6l12 12M18 6L6 18",
+  expand: "M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5",
+  external: "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
+  comment: "M20 11.5a7.5 7.5 0 0 1-10.9 6.7L4 19.5l1.3-4.6A7.5 7.5 0 1 1 20 11.5z",
 };
+function Icon({ name, className = "icon" }) {
+  return <svg className={className} viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[name]}/></svg>;
+}
+function Logo() {
+  return (
+    <svg viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="6" fill="var(--ink)"/>
+      <path d="M16 7v7M9 14h14M9 14v11M23 14v11" stroke="var(--branch)" strokeWidth="2.5" fill="none" strokeLinecap="square"/>
+    </svg>
+  );
+}
 
-// ─── Seen-set (progress / fog-of-war) ───────────────────────────────────────
+// ─── Seen-set (progress) ────────────────────────────────────────────────────
 const SEEN_KEY = "fsq:seen";
 function loadSeen() {
   try { const raw = localStorage.getItem(SEEN_KEY); if (raw) return new Set(JSON.parse(raw)); } catch {}
@@ -238,11 +260,14 @@ function loadSeen() {
 }
 function saveSeen(s) { try { localStorage.setItem(SEEN_KEY, JSON.stringify([...s])); } catch {} }
 
-// ─── App ─────────────────────────────────────────────────────────────────────
-function App() {
-  const [tweaks, setTweaks] = useState(TWEAK_DEFAULTS);
-  const [seen, setSeen] = useState(() => loadSeen());
+// A reply counts as visited once you've descended into it (its kids were shown).
+function wasVisited(node, seen) {
+  return !!(node && node.kids && node.kids.some(k => seen.has(String(k))));
+}
 
+// ─── App ────────────────────────────────────────────────────────────────────
+function App() {
+  const [seen, setSeen] = useState(loadSeen);
   const [storyId, setStoryId] = useState(() => {
     try { const v = localStorage.getItem("fsq:storyId"); return v ? +v : null; } catch { return null; }
   });
@@ -253,42 +278,42 @@ function App() {
     } catch {}
   }, [storyId]);
 
-  const theme = THEMES[tweaks.variant] || THEMES.sketch;
+  // Opening a story pushes a history entry, so the phone's back gesture
+  // returns to the library instead of leaving the site.
+  useEffect(() => {
+    const onPop = () => setStoryId((history.state && history.state.triptik) || null);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  const open = useCallback((id) => {
+    try { history.pushState({ triptik: id }, ""); } catch {}
+    setStoryId(id);
+  }, []);
+  const exit = useCallback(() => {
+    if (history.state && history.state.triptik) history.back();
+    else setStoryId(null);
+  }, []);
 
-  if (!storyId) {
-    return <LibraryScreen theme={theme} onOpen={(id) => setStoryId(id)} seen={seen} />;
-  }
-  return (
-    <Navigator
-      key={storyId}
-      storyId={storyId}
-      theme={theme}
-      tweaks={tweaks}
-      seen={seen}
-      setSeen={setSeen}
-      onExit={() => setStoryId(null)}
-    />
-  );
+  if (!storyId) return <LibraryScreen onOpen={open} seen={seen} />;
+  return <Navigator key={storyId} storyId={storyId} seen={seen} setSeen={setSeen} onExit={exit} />;
 }
 
 // ─── Library ────────────────────────────────────────────────────────────────
-function LibraryScreen({ theme, onOpen, seen }) {
+function LibraryScreen({ onOpen, seen }) {
   const [topIds, setTopIds] = useState(null);
   const [error, setError] = useState(null);
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelected] = useState(-1);
+  const rowRefs = useRef([]);
   const PAGE = 24;
 
-  useEffect(() => {
+  const load = useCallback(() => {
+    setError(null);
     fetchTopStories()
-      .then(ids => {
-        setTopIds(ids.slice(0, PAGE));
-        // Pre-warm story headers for the visible page only.
-        prefetch(ids.slice(0, PAGE));
-      })
+      .then(ids => { setTopIds(ids.slice(0, PAGE)); prefetch(ids.slice(0, PAGE)); })
       .catch(setError);
   }, []);
+  useEffect(() => { load(); }, [load]);
 
-  // Keyboard: ↑/↓ select, Enter opens.
   useEffect(() => {
     if (!topIds) return;
     const onKey = (e) => {
@@ -300,150 +325,119 @@ function LibraryScreen({ theme, onOpen, seen }) {
       } else if (["arrowup", "k", "w"].includes(k)) {
         e.preventDefault();
         setSelected(s => Math.max(0, s - 1));
-      } else if (e.key === "Enter" || k === "arrowright" || k === "l") {
+      } else if ((e.key === "Enter" || k === "arrowright" || k === "l") && selected >= 0) {
         e.preventDefault();
-        if (topIds[selected]) onOpen(topIds[selected]);
+        onOpen(topIds[selected]);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [topIds, selected, onOpen]);
 
+  useEffect(() => {
+    const el = rowRefs.current[selected];
+    if (el) el.scrollIntoView({ block: "nearest" });
+  }, [selected]);
+
   return (
-    <div style={{
-      position: "fixed", inset: 0, background: theme.bg, color: theme.ink,
-      fontFamily: theme.bodyFont, overflow: "auto",
-      display: "flex", flexDirection: "column", alignItems: "center",
-      padding: "32px 16px 64px",
-    }}>
-      <div style={{ maxWidth: 820, width: "100%" }}>
-        <div style={{
-          display: "flex", alignItems: "baseline", gap: 12, marginBottom: 6,
-          fontFamily: theme.monoFont, fontSize: 11, letterSpacing: "0.15em",
-          textTransform: "uppercase", color: theme.inkSoft,
-        }}>
-          <span style={{ color: theme.accent, fontWeight: 700 }}>LIBRARY</span>
-          <span>·</span>
-          <span>top {topIds ? topIds.length : "—"} on hacker news</span>
-          <span style={{ marginLeft: "auto" }}>↑↓ select · enter open</span>
-        </div>
-        <h1 style={{
-          fontFamily: theme.headFont, fontSize: 56, lineHeight: 1.0,
-          margin: 0, marginBottom: 28, color: theme.ink, textWrap: "balance",
-        }}>
-          triptik
-        </h1>
+    <main className="lib">
+      <div className="lib-inner">
+        <header className="lib-head">
+          <div>
+            <h1 className="wordmark"><Logo />triptik</h1>
+            <p className="lib-sub">Top stories on Hacker News, one branch at a time.</p>
+          </div>
+          <div className="keys">
+            <span><kbd>J</kbd><kbd>K</kbd> move</span>
+            <span><kbd>Enter</kbd> open</span>
+          </div>
+        </header>
 
-        {error && <div style={{ color: theme.accent, padding: 12 }}>Failed to load HN: {String(error.message || error)}</div>}
-        {!topIds && !error && <SkeletonList theme={theme} />}
-
-        {topIds && (
-          <div style={{ display: "grid", gap: 10 }}>
-            {topIds.map((id, i) => (
-              <StoryCard
-                key={id}
-                id={id}
-                theme={theme}
-                selected={i === selected}
-                rank={i + 1}
-                seen={seen}
-                onSelect={() => setSelected(i)}
-                onOpen={() => onOpen(id)}
-              />
-            ))}
+        {error && (
+          <div className="err" role="alert">
+            <strong>Couldn’t reach Hacker News.</strong>
+            Check your connection, then try again.
+            <div><button onClick={load}>Try again</button></div>
           </div>
         )}
+        {!topIds && !error && <SkeletonRows />}
+        {topIds && (
+          <ol className="rows">
+            {topIds.map((id, i) => (
+              <li key={id}>
+                <StoryRow
+                  id={id} rank={i + 1}
+                  selected={i === selected}
+                  visited={seen.has(String(id))}
+                  rowRef={el => { rowRefs.current[i] = el; }}
+                  onHover={() => setSelected(i)}
+                  onOpen={() => onOpen(id)}
+                />
+              </li>
+            ))}
+          </ol>
+        )}
       </div>
-    </div>
+    </main>
   );
 }
 
-function SkeletonList({ theme }) {
+function SkeletonRows() {
   return (
-    <div style={{ display: "grid", gap: 10 }}>
+    <ol className="rows" aria-label="Loading stories">
       {Array.from({ length: 8 }).map((_, i) => (
-        <div key={i} style={{
-          height: 76, border: `${theme.borderStyle} ${theme.inkFaint}`,
-          borderStyle: theme.strokeStyle, borderRadius: theme.cellRadius,
-          background: theme.cellBg, animation: "shimmer 1.4s ease-in-out infinite",
-          animationDelay: `${i * 80}ms`,
-        }}/>
+        <li key={i} className="row" style={{ animationDelay: `${i * 80}ms` }}>
+          <span className="skel" style={{ width: 14 }} />
+          <span>
+            <span className="skel" style={{ width: `${88 - (i % 3) * 14}%`, height: 15 }} />
+            <span className="skel" style={{ width: "42%", marginTop: 10 }} />
+          </span>
+          <span />
+        </li>
       ))}
-    </div>
+    </ol>
   );
 }
 
-function StoryCard({ id, theme, selected, rank, seen, onSelect, onOpen }) {
+function StoryRow({ id, rank, selected, visited, rowRef, onHover, onOpen }) {
   const { item } = useItem(id);
-  const visited = seen.has(String(id)) || seen.has(id);
+  const n = item ? (item.descendants ?? (item.kids || []).length) || 0 : null;
   return (
-    <div
-      onMouseEnter={onSelect}
+    <button
+      ref={rowRef}
+      className={cls("row", selected && "sel", visited && "visited")}
       onClick={onOpen}
-      style={{
-        display: "grid", gridTemplateColumns: "44px 1fr auto",
-        gap: 14, padding: "14px 16px",
-        background: selected ? theme.cellBgActive : theme.cellBg,
-        border: `${theme.borderStyle} ${selected ? theme.accent : theme.ink}`,
-        borderStyle: theme.strokeStyle, borderRadius: theme.cellRadius,
-        cursor: "pointer",
-        boxShadow: selected && theme.variant !== "mono" ? `${theme.shadowOffset} ${theme.accent}` : "none",
-        transition: "background 120ms, border-color 140ms, box-shadow 140ms, transform 120ms",
-        transform: selected ? "translate(-2px,-2px)" : "translate(0,0)",
-        opacity: visited ? 0.78 : 1,
-      }}
+      onPointerEnter={(e) => { if (e.pointerType === "mouse") onHover(); }}
     >
-      <div style={{
-        fontFamily: theme.monoFont, fontSize: 22, color: theme.inkFaint,
-        display: "flex", alignItems: "center", justifyContent: "center",
-      }}>
-        {String(rank).padStart(2, "0")}
-      </div>
-      <div style={{ minWidth: 0 }}>
-        {!item ? (
-          <div style={{ height: 48, opacity: 0.4, fontFamily: theme.monoFont, fontSize: 12, color: theme.inkSoft }}>
-            loading…
-          </div>
+      <span className="row-rank num">{rank}</span>
+      <span style={{ minWidth: 0 }}>
+        {item ? (
+          <>
+            <span className="row-title">{item.title || "Untitled"}</span>
+            <span className="row-meta num">
+              <span>{plural(item.score || 0, "point", "points")}</span>
+              <span className="dot">·</span><span>{item.by}</span>
+              <span className="dot">·</span><span>{ago(item.time)}</span>
+              {item.url && <><span className="dot">·</span><span className="dom">{domainOf(item.url)}</span></>}
+            </span>
+          </>
         ) : (
           <>
-            <div style={{
-              fontFamily: theme.headFont, fontSize: 24, lineHeight: 1.25,
-              color: theme.ink, marginBottom: 4, textWrap: "balance",
-            }}>
-              {item.title || "(untitled)"}
-            </div>
-            <div style={{
-              fontFamily: theme.monoFont, fontSize: 11, letterSpacing: "0.04em",
-              textTransform: "uppercase", color: theme.inkSoft,
-              display: "flex", flexWrap: "wrap", gap: 8,
-            }}>
-              <span>▲ {item.score || 0}</span>
-              <span>·</span>
-              <span>{item.by || "anon"}</span>
-              <span>·</span>
-              <span>{relTime(item.time)}</span>
-              <span>·</span>
-              <span>{(item.descendants ?? (item.kids || []).length) || 0} comments</span>
-              {item.url && <><span>·</span><span style={{ color: theme.inkFaint }}>{domainOf(item.url)}</span></>}
-            </div>
+            <span className="skel" style={{ width: "80%", height: 15, marginTop: 3 }} />
+            <span className="skel" style={{ width: "45%", marginTop: 10 }} />
           </>
         )}
-      </div>
-      <div style={{
-        display: "flex", alignItems: "center",
-        fontFamily: theme.monoFont, fontSize: 11, letterSpacing: "0.06em",
-        textTransform: "uppercase",
-        color: selected ? theme.accent : theme.inkFaint, fontWeight: 600,
-      }}>
-        open ↓
-      </div>
-    </div>
+      </span>
+      <span className="row-count num" aria-label={n == null ? undefined : plural(n, "comment", "comments")}>
+        <Icon name="comment" />{n ?? ""}
+      </span>
+    </button>
   );
 }
 
 // ─── Navigator ──────────────────────────────────────────────────────────────
 // `path` is an array of HN ids: [storyId, commentId, ...] from root to current.
-function Navigator({ storyId, theme, tweaks, seen, setSeen, onExit }) {
+function Navigator({ storyId, seen, setSeen, onExit }) {
   const isMobile = useIsMobile();
   const PATH_KEY = `fsq:path:${storyId}`;
   const [path, setPath] = useState(() => {
@@ -461,9 +455,16 @@ function Navigator({ storyId, theme, tweaks, seen, setSeen, onExit }) {
   const setPage = useCallback((p) => setPageMap(m => ({ ...m, [pageKey]: p })), [pageKey]);
 
   const [focus, setFocus] = useState("left");
-  useEffect(() => { setFocus("left"); }, [pageKey]);
+  const [pressed, setPressed] = useState(null);
+  useEffect(() => { setFocus("left"); setPressed(null); }, [pageKey]);
 
-  // Fetch the node chain.
+  // Comments seen in this thread, for the progress meter.
+  const THREAD_KEY = `fsq:thread:${storyId}`;
+  const [threadSeen, setThreadSeen] = useState(() => {
+    try { const raw = localStorage.getItem(THREAD_KEY); if (raw) return new Set(JSON.parse(raw)); } catch {}
+    return new Set();
+  });
+  const { item: story } = useItem(storyId);
   const { item: current } = useItem(path[path.length - 1]);
   const { item: parent }  = useItem(path.length > 1 ? path[path.length - 2] : null);
 
@@ -489,6 +490,13 @@ function Navigator({ storyId, theme, tweaks, seen, setSeen, onExit }) {
     if (rightChild) ids.push(String(rightChild.id));
     if (parent) ids.push(String(parent.id));
     if (!ids.length) return;
+    setThreadSeen(prev => {
+      const next = new Set(prev);
+      for (const id of ids) if (id !== String(storyId)) next.add(id);
+      if (next.size === prev.size) return prev;
+      try { localStorage.setItem(THREAD_KEY, JSON.stringify([...next])); } catch {}
+      return next;
+    });
     setSeen(prev => {
       let changed = false;
       const next = new Set(prev);
@@ -511,6 +519,7 @@ function Navigator({ storyId, theme, tweaks, seen, setSeen, onExit }) {
   const descendInto = useCallback((childId) => {
     if (!childId) return;
     setAnim("down");
+    setPressed(null);
     setPath(p => [...p, childId]);
   }, []);
   const descendFocused = useCallback(() => {
@@ -518,32 +527,35 @@ function Navigator({ storyId, theme, tweaks, seen, setSeen, onExit }) {
   }, [descendInto, focus, leftChildId, rightChildId]);
 
   const ascend = useCallback(() => {
-    if (path.length <= 1) return; // root-ascend is a no-op (E pattern: exit only via Esc)
+    if (path.length <= 1) return;
     setAnim("up");
     setPath(p => p.slice(0, -1));
   }, [path]);
 
   const maxPage = Math.max(0, Math.ceil(childIds.length / 2) - 1);
+  const pagePrev = useCallback(() => {
+    if (page <= 0) return;
+    setAnim("pageL"); setPage(page - 1); setFocus("left");
+  }, [page, setPage]);
+  const pageNext = useCallback(() => {
+    if (page >= maxPage) return;
+    setAnim("pageR"); setPage(page + 1); setFocus("left");
+  }, [page, maxPage, setPage]);
+
+  // Keyboard ← → walk focus across the pair before paging.
   const goLeft = useCallback(() => {
     if (focus === "right") { setFocus("left"); return; }
     if (page > 0) {
-      setAnim("pageL");
-      setPage(page - 1);
-      const newStart = (page - 1) * 2;
-      setFocus(childIds[newStart + 1] ? "right" : "left");
+      setAnim("pageL"); setPage(page - 1);
+      setFocus(childIds[(page - 1) * 2 + 1] ? "right" : "left");
     }
   }, [focus, page, setPage, childIds]);
-
   const goRight = useCallback(() => {
     if (focus === "left" && rightChildId) { setFocus("right"); return; }
-    if (page < maxPage) {
-      setAnim("pageR");
-      setPage(page + 1);
-      setFocus("left");
-    }
-  }, [focus, rightChildId, page, maxPage, setPage]);
+    pageNext();
+  }, [focus, rightChildId, pageNext]);
 
-  // Exit guard (B pattern: cooldown-confirm).
+  // Esc twice within a second leaves the thread (one stray Esc shouldn't).
   const lastExitRef = useRef(0);
   const [exitHint, setExitHint] = useState(false);
   const exitTimerRef = useRef(null);
@@ -551,22 +563,21 @@ function Navigator({ storyId, theme, tweaks, seen, setSeen, onExit }) {
     const now = Date.now();
     const dt = now - lastExitRef.current;
     lastExitRef.current = now;
-    if (dt < 1000 && dt > 50) {
-      if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
-      setExitHint(false);
-      onExit();
-      return;
-    }
-    setExitHint(true);
     if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
+    if (dt < 1000 && dt > 50) { setExitHint(false); onExit(); return; }
+    setExitHint(true);
     exitTimerRef.current = setTimeout(() => setExitHint(false), 1100);
   }, [onExit]);
 
-  // Keyboard.
+  const [preview, setPreview] = useState(null);
+
   useEffect(() => {
     const onKey = (e) => {
-      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+      if (preview) return; // the sheet handles its own keys
+      const tag = e.target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
       const k = e.key.toLowerCase();
+      if ((tag === "BUTTON" || tag === "A") && (e.key === "Enter" || k === " ")) return;
       if (e.key === "Escape") { e.preventDefault(); guardedExit(); return; }
       if (["arrowdown", "s", "j", " "].includes(k) || e.key === "Enter") { e.preventDefault(); descendFocused(); }
       else if (["arrowup", "w", "k", "backspace"].includes(k)) { e.preventDefault(); ascend(); }
@@ -575,14 +586,13 @@ function Navigator({ storyId, theme, tweaks, seen, setSeen, onExit }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [descendFocused, ascend, goLeft, goRight, guardedExit]);
+  }, [descendFocused, ascend, goLeft, goRight, guardedExit, preview]);
 
-  // Touch swipe — container handles HORIZONTAL only (page siblings).
-  // Vertical gestures live on individual cells:
-  //   parent cell → swipe-down ascends (with scrollTop guard)
-  //   child cells → tap descends, long-press previews
+  // Horizontal swipe anywhere pages sibling pairs. Vertical gestures belong
+  // to the panels (scrolling; swipe down on the parent climbs).
   const touchRef = useRef(null);
   const onTouchStart = (e) => {
+    if (e.target.closest("pre, .trail")) { touchRef.current = null; return; }
     const t = e.touches[0];
     touchRef.current = { x: t.clientX, y: t.clientY };
   };
@@ -591,710 +601,341 @@ function Navigator({ storyId, theme, tweaks, seen, setSeen, onExit }) {
     touchRef.current = null;
     const t = e.changedTouches[0];
     const dx = t.clientX - s.x, dy = t.clientY - s.y;
-    const ax = Math.abs(dx), ay = Math.abs(dy);
-    if (ax < 50 || ax < ay * 1.4) return; // horizontal-dominant only
-    if (dx < 0) goRight(); else goLeft();
+    if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    if (dx < 0) pageNext(); else pagePrev();
   };
 
-  const [preview, setPreview] = useState(null); // node being long-press previewed
-
-  // Jump (used by breadcrumb).
   const jumpTo = useCallback((newPath) => {
     setAnim(newPath.length < path.length ? "up" : "down");
     setPath(newPath);
   }, [path.length]);
 
-  const numPairs = Math.max(1, Math.ceil(childIds.length / 2));
+  const totalComments = (story && story.descendants) || 0;
+  const pct = totalComments ? Math.min(100, Math.round((threadSeen.size / totalComments) * 100)) : 0;
+  const pctLabel = pct === 0 && threadSeen.size > 0 ? "<1" : pct;
+  const hot = isMobile ? pressed : focus;
 
   return (
-    <div
-      onTouchStart={onTouchStart}
-      onTouchEnd={onTouchEnd}
-      style={{
-        position: "fixed", inset: 0,
-        background: theme.bg, color: theme.ink,
-        fontFamily: theme.bodyFont, overflow: "hidden",
-      }}
-    >
-      <div style={{
-        position: "absolute",
-        top: tweaks.showBreadcrumb ? 36 : 0,
-        left: 0, right: 0,
-        bottom: (tweaks.showHints || tweaks.showMinimap || tweaks.showProgress) ? 44 : 0,
-      }}>
-        <Grid
-          theme={theme} tweaks={tweaks}
-          current={current} parent={parent} path={path}
-          childIds={childIds} leftChild={leftChild} rightChild={rightChild}
-          leftId={leftChildId} rightId={rightChildId}
-          pairStart={pairStart} page={page} numPairs={numPairs}
-          anim={anim} animKey={animKey}
-          focus={focus} setFocus={setFocus}
-          seen={seen}
-          isMobile={isMobile}
-          onDescendLeft={() => descendInto(leftChildId)}
-          onDescendRight={() => descendInto(rightChildId)}
-          onAscend={ascend}
-          onPrev={goLeft} onNext={goRight}
-          onPreview={setPreview}
-        />
+    <div className="nav" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+      <Lineage path={path} onJump={jumpTo} onExit={onExit} armed={exitHint} />
+
+      <div key={animKey} className={cls("stage", anim && `a-${anim}`)}>
+        <ParentSlot isMobile={isMobile} canAscend={path.length > 1} onAscend={ascend}>
+          <ParentEntry node={current} />
+        </ParentSlot>
+
+        <div aria-hidden="true" className={cls(
+          "fork",
+          !childIds.length && "none",
+          hot === "left" && leftChildId && "l",
+          hot === "right" && rightChildId && "r",
+        )}>
+          <i className="stem" />
+          <i className={cls("bar-l", !leftChildId && "off")} />
+          <i className={cls("drop-l", !leftChildId && "off")} />
+          <i className={cls("bar-r", !rightChildId && "off")} />
+          <i className={cls("drop-r", !rightChildId && "off")} />
+        </div>
+
+        {[["left", leftChildId, leftChild, pairStart], ["right", rightChildId, rightChild, pairStart + 1]].map(([side, id, node, idx]) => (
+          <ChildSlot key={side} side={side} isMobile={isMobile}
+            onHover={() => id && setFocus(side)}
+            onPress={(on) => setPressed(on ? side : null)}
+            onLongPress={node ? () => setPreview(node) : null}
+          >
+            {id ? (
+              <ChildEntry
+                node={node} hot={hot === side} isMobile={isMobile}
+                visited={wasVisited(node, seen)}
+                order={idx + 1} total={childIds.length}
+                onDescend={() => descendInto(id)}
+                onExpand={node ? () => setPreview(node) : null}
+              />
+            ) : side === "left" ? (
+              <div className="entry empty">{
+                !current ? "" : path.length === 1 ? "No comments yet" : "No replies to this comment"
+              }</div>
+            ) : leftChildId ? (
+              <div className="entry empty">{childIds.length === 1 ? "Only one reply" : "End of replies"}</div>
+            ) : <div style={{ flex: 1 }} />}
+          </ChildSlot>
+        ))}
       </div>
 
-      {tweaks.showBreadcrumb && (
-        <Breadcrumb
-          path={path} theme={theme} onJump={jumpTo}
-          onExit={guardedExit} exitLabel="library" exitHintVisible={exitHint}
-        />
-      )}
-
-      {(tweaks.showHints || tweaks.showMinimap || tweaks.showProgress) && (
-        <div style={{
-          position: "fixed", left: 0, right: 0, bottom: 0, height: 44,
-          display: "flex", alignItems: "center", justifyContent: "space-between",
-          gap: 14, padding: "0 14px",
-          background: theme.bg, borderTop: `1px ${theme.strokeStyle} ${theme.ink}`,
-          zIndex: 10,
-        }}>
-          {tweaks.showHints ? (
-            <Hints theme={theme}
-              hasParent={path.length > 1}
-              numChildren={childIds.length}
-              numPairs={numPairs} page={page} focus={focus}
-              hasRight={!!rightChildId} canExit
-            />
-          ) : <div/>}
-          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-            {tweaks.showProgress && current && (
-              <ProgressBar theme={theme} seen={seen}
-                total={(current.descendants || 0) + 1}
-              />
-            )}
-            {tweaks.showMinimap && (
-              <CacheBadge theme={theme} />
-            )}
+      <footer className="strip">
+        <button className="btn up" onClick={ascend} disabled={path.length <= 1}>
+          <Icon name="up" />Up
+        </button>
+        <Pager pairStart={pairStart} total={childIds.length}
+               canPrev={page > 0} canNext={page < maxPage}
+               onPrev={pagePrev} onNext={pageNext} />
+        <div style={{ justifySelf: "end", display: "flex", alignItems: "center", gap: 24 }}>
+          <div className="keys nav-keys">
+            <span><kbd>↓</kbd> open</span>
+            <span><kbd>↑</kbd> up</span>
+            <span><kbd>←</kbd><kbd>→</kbd> replies</span>
+            <span><kbd>Esc</kbd> library</span>
+          </div>
+          <div className="progress num" title={`${threadSeen.size} of ${totalComments} comments seen`}>
+            <span>{pctLabel}%<small> read</small></span>
+            <div className="meter"><span style={{ width: `${pct}%` }} /></div>
           </div>
         </div>
-      )}
+      </footer>
+
+      {exitHint && <div className="exit-tip" role="status">Press Esc again to leave</div>}
 
       {preview && (
-        <PreviewOverlay node={preview} theme={theme} onClose={() => setPreview(null)} />
+        <PreviewSheet node={preview}
+          onClose={() => setPreview(null)}
+          onOpen={() => { const id = preview.id; setPreview(null); descendInto(id); }} />
       )}
     </div>
   );
 }
 
-// ─── Grid ────────────────────────────────────────────────────────────────────
-function Grid({
-  theme, tweaks,
-  current, parent, path, childIds, leftChild, rightChild, leftId, rightId,
-  pairStart, page, numPairs, anim, animKey,
-  focus, setFocus, seen, isMobile,
-  onDescendLeft, onDescendRight, onAscend, onPrev, onNext, onPreview,
-}) {
-  const animate = tweaks.animateTransitions;
-  const padding = isMobile ? 8 : 16;
-  // Mobile: 1+2 stack, parent gets ~55% of height. Desktop: equal quarters.
-  const rows = isMobile ? "1.25fr 1fr" : "1fr 1fr";
+// ─── Lineage bar ────────────────────────────────────────────────────────────
+function Lineage({ path, onJump, onExit, armed }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, [path.length]);
   return (
-    <div key={animKey} style={{
-      position: "absolute", inset: 0, padding,
-      display: "grid", gridTemplateColumns: "1fr 1fr",
-      gridTemplateRows: rows, gap: isMobile ? Math.min(tweaks.gap, 6) : tweaks.gap,
-    }}>
-      <ParentSlot animate={animate} anim={anim} isMobile={isMobile}
-                  canAscend={path.length > 1} onAscend={onAscend}>
-        <Cell theme={theme} node={current} role="current"
-              showUpChevron={path.length > 1} onUp={onAscend}
-              isMobile={isMobile} />
-      </ParentSlot>
+    <header className="lineage">
+      <button className={cls("home", armed && "armed")} onClick={onExit}>
+        <Icon name="back" />Library
+      </button>
+      <nav className="trail" ref={ref} aria-label="Thread path">
+        {path.map((id, i) => (
+          <React.Fragment key={i}>
+            {i > 0 && <span className="gen-link" aria-hidden="true" />}
+            <Gen id={id} isStory={i === 0} isLast={i === path.length - 1}
+                 onClick={() => onJump(path.slice(0, i + 1))} />
+          </React.Fragment>
+        ))}
+      </nav>
+    </header>
+  );
+}
+function Gen({ id, isStory, isLast, onClick }) {
+  const { item } = useItem(id);
+  const label = isStory ? "Story" : item ? (item.by || "deleted") : "…";
+  return (
+    <button className={cls("gen", isLast ? "here" : "link")} disabled={isLast} onClick={onClick}
+            aria-current={isLast ? "location" : undefined}>
+      {label}
+    </button>
+  );
+}
 
-      <ChildSlot side="left" animate={animate} anim={anim}
-        focusOnEnter={() => leftId && setFocus("left")}
-        onLongPress={leftChild ? () => onPreview(leftChild) : null}
-        isMobile={isMobile}
-      >
-        {leftId ? (
-          <Cell theme={theme} node={leftChild} role="child"
-                onDescend={onDescendLeft} focused={!isMobile && focus === "left"}
-                seen={seen} isMobile={isMobile}
-                orderLabel={`reply ${pairStart + 1} of ${childIds.length}`}/>
-        ) : (
-          <EmptyCell theme={theme} label={path.length === 1 ? "no comments yet" : "no replies"} />
-        )}
-      </ChildSlot>
-
-      <ChildSlot side="right" animate={animate} anim={anim}
-        focusOnEnter={() => rightId && setFocus("right")}
-        onLongPress={rightChild ? () => onPreview(rightChild) : null}
-        isMobile={isMobile}
-      >
-        {rightId ? (
-          <Cell theme={theme} node={rightChild} role="child"
-                onDescend={onDescendRight} focused={!isMobile && focus === "right"}
-                seen={seen} isMobile={isMobile}
-                orderLabel={`reply ${pairStart + 2} of ${childIds.length}`}/>
-        ) : leftId ? (
-          <EmptyCell theme={theme} label={childIds.length === 1 ? "only one reply" : "end of siblings"} />
-        ) : (
-          <EmptyCell theme={theme} label="—" dim />
-        )}
-      </ChildSlot>
-
-      {childIds.length > 2 && (
-        <PairDots theme={theme} numPairs={numPairs} page={page} onPrev={onPrev} onNext={onNext}/>
-      )}
+// ─── Pager ──────────────────────────────────────────────────────────────────
+function Pager({ pairStart, total, canPrev, canNext, onPrev, onNext }) {
+  const from = pairStart + 1, to = Math.min(total, pairStart + 2);
+  return (
+    <div className="pager" role="group" aria-label="Sibling replies">
+      <button className="btn" onClick={onPrev} disabled={!canPrev} aria-label="Previous two replies">
+        <Icon name="prev" />
+      </button>
+      <div className="pager-label num" aria-live="polite">
+        {total ? <><b>{from === to ? from : `${from}–${to}`}</b>of {total}</> : <b>0</b>}
+      </div>
+      <button className="btn" onClick={onNext} disabled={!canNext} aria-label="Next two replies">
+        <Icon name="next" />
+      </button>
     </div>
   );
 }
 
-// Parent slot: on mobile, swipe-down ascends but only when the inner cell
-// is scrolled to the top (so in-cell scrolling never gets hijacked).
-function ParentSlot({ children, animate, anim, isMobile, canAscend, onAscend }) {
+// ─── Slots ──────────────────────────────────────────────────────────────────
+// Parent slot: on touch, swipe-down climbs, but only when the panel is
+// scrolled to its top (so in-panel scrolling never gets hijacked).
+function ParentSlot({ children, isMobile, canAscend, onAscend }) {
   const startRef = useRef(null);
   const ref = useRef(null);
-  if (!isMobile) {
-    return (
-      <div style={{ gridColumn: "1 / -1", animation: animate ? animEnterTop(anim) : "none" }}>
-        {children}
-      </div>
-    );
-  }
-  // Find the scrollable inner element (the cell body) at touch start.
-  const scrollerAtTop = () => {
-    const root = ref.current; if (!root) return true;
-    // Find first element with overflow auto/scroll inside.
-    const scroller = root.querySelector('[data-cell-body="1"]');
+  const atTop = () => {
+    const scroller = ref.current && ref.current.querySelector('[data-cell-body="1"]');
     return !scroller || scroller.scrollTop <= 0;
   };
-  const onTouchStart = (e) => {
-    const t = e.touches[0];
-    startRef.current = { x: t.clientX, y: t.clientY, atTop: scrollerAtTop() };
-  };
-  const onTouchEnd = (e) => {
-    const s = startRef.current; if (!s) return;
-    startRef.current = null;
-    if (!canAscend || !s.atTop) return;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - s.x, dy = t.clientY - s.y;
-    if (dy > 60 && Math.abs(dy) > Math.abs(dx) * 1.4 && scrollerAtTop()) {
-      onAscend();
-    }
-  };
-  return (
-    <div ref={ref}
-         onTouchStart={onTouchStart}
-         onTouchEnd={onTouchEnd}
-         style={{ gridColumn: "1 / -1", animation: animate ? animEnterTop(anim) : "none" }}>
-      {children}
-    </div>
-  );
+  const handlers = isMobile ? {
+    onTouchStart: (e) => {
+      const t = e.touches[0];
+      startRef.current = { x: t.clientX, y: t.clientY, atTop: atTop() };
+    },
+    onTouchEnd: (e) => {
+      const s = startRef.current; if (!s) return;
+      startRef.current = null;
+      if (!canAscend || !s.atTop) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - s.x, dy = t.clientY - s.y;
+      if (dy > 60 && Math.abs(dy) > Math.abs(dx) * 1.4 && atTop()) onAscend();
+    },
+  } : {};
+  return <div ref={ref} className="slot parent" {...handlers}>{children}</div>;
 }
 
-// Child slot: long-press shows preview overlay (on mobile).
-function ChildSlot({ children, side, animate, anim, focusOnEnter, onLongPress, isMobile }) {
+// Child slot: press lights the branch; long-press opens the preview sheet.
+function ChildSlot({ children, isMobile, onHover, onPress, onLongPress }) {
   const timerRef = useRef(null);
-  const movedRef = useRef(false);
   const startRef = useRef(null);
   const firedRef = useRef(false);
+  const cancel = () => { if (timerRef.current) clearTimeout(timerRef.current); timerRef.current = null; };
 
-  const handlers = isMobile && onLongPress ? {
+  const handlers = isMobile ? {
     onTouchStart: (e) => {
       const t = e.touches[0];
       startRef.current = { x: t.clientX, y: t.clientY };
-      movedRef.current = false;
       firedRef.current = false;
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => {
-        if (!movedRef.current) {
-          firedRef.current = true;
-          if (navigator.vibrate) try { navigator.vibrate(15); } catch {}
-          onLongPress();
-        }
+      onPress(true);
+      cancel();
+      if (onLongPress) timerRef.current = setTimeout(() => {
+        firedRef.current = true;
+        onPress(false);
+        if (navigator.vibrate) try { navigator.vibrate(12); } catch {}
+        onLongPress();
       }, 480);
     },
     onTouchMove: (e) => {
       const s = startRef.current; if (!s) return;
       const t = e.touches[0];
-      if (Math.hypot(t.clientX - s.x, t.clientY - s.y) > 10) {
-        movedRef.current = true;
-        if (timerRef.current) clearTimeout(timerRef.current);
-      }
+      if (Math.hypot(t.clientX - s.x, t.clientY - s.y) > 10) { cancel(); onPress(false); }
     },
-    onTouchEnd: () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    },
-    // If long-press fired, swallow the click that follows.
+    onTouchEnd: () => { cancel(); onPress(false); },
+    onTouchCancel: () => { cancel(); onPress(false); },
+    onContextMenu: (e) => e.preventDefault(),
     onClickCapture: (e) => {
       if (firedRef.current) { e.stopPropagation(); e.preventDefault(); firedRef.current = false; }
     },
   } : {};
 
   return (
-    <div onMouseEnter={focusOnEnter}
-         {...handlers}
-         style={{ animation: animate ? animEnterChild(anim, side) : "none" }}>
+    <div className="slot child" onMouseEnter={onHover} {...handlers}>
       {children}
     </div>
   );
 }
 
-function animEnterTop(anim) {
-  if (anim === "down") return "slideFromBelow 360ms cubic-bezier(.2,.7,.2,1)";
-  if (anim === "up")   return "slideFromAbove 360ms cubic-bezier(.2,.7,.2,1)";
-  return "none";
-}
-function animEnterChild(anim, side) {
-  if (anim === "down" || anim === "up") return "fadeIn 260ms ease-out 80ms both";
-  if (anim === "pageR") return "slideFromRight 280ms cubic-bezier(.2,.7,.2,1)";
-  if (anim === "pageL") return "slideFromLeft 280ms cubic-bezier(.2,.7,.2,1)";
-  return "none";
-}
-
-// ─── Cell ────────────────────────────────────────────────────────────────────
-function Cell({ theme, node, role, onDescend, onUp, showUpChevron, focused, seen, orderLabel, isMobile }) {
-  const isCurrent = role === "current";
-  const [hover, setHover] = useState(false);
-  const isHot = hover || focused;
-  const clickable = role === "child" && !!onDescend;
-
-  const alreadyVisited = node && (seen?.has(String(node.id)) || seen?.has(node.id));
-  const isStory = node && node.type === "story";
-
+// ─── Entries ────────────────────────────────────────────────────────────────
+function EntryHead({ node, aside, children }) {
   return (
-    <div
-      onClick={clickable ? onDescend : undefined}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        position: "relative", width: "100%", height: "100%",
-        background: isHot ? theme.cellBgActive : theme.cellBg,
-        border: `${theme.borderStyle} ${theme.ink}`,
-        borderStyle: theme.strokeStyle, borderRadius: theme.cellRadius,
-        boxShadow: theme.variant !== "mono"
-          ? (focused ? `${theme.shadowOffset} ${theme.accent}` : `${theme.shadowOffset} ${theme.ink}`)
-          : (focused ? `inset 0 0 0 2px ${theme.accent}` : "none"),
-        outline: focused && theme.variant !== "mono" ? `2px solid ${theme.accent}` : "none",
-        outlineOffset: focused ? -1 : 0,
-        cursor: clickable ? "pointer" : "default",
-        transition: "background 120ms, transform 120ms, box-shadow 140ms, outline-color 140ms",
-        transform: isHot && clickable ? "translate(-2px,-2px)" : "translate(0,0)",
-        overflow: "hidden", display: "flex", flexDirection: "column",
-      }}
-    >
-      <CellHeader theme={theme} node={node} role={role} orderLabel={orderLabel}
-                  showUpChevron={showUpChevron} onUp={onUp} isMobile={isMobile} />
-      <div data-cell-body="1" style={{
-        flex: 1, overflowY: "auto",
-        padding: isCurrent
-          ? (isMobile ? "12px 14px 14px" : "18px 24px 24px")
-          : (isMobile ? "10px 12px 12px" : "14px 18px 18px"),
-        lineHeight: 1.45,
-        fontSize: isStory
-          ? (isCurrent ? (isMobile ? 17 : 22) : (isMobile ? 14 : 17))
-          : (isCurrent ? (isMobile ? 16 : 19) : (isMobile ? 13.5 : 15.5)),
-        fontFamily: theme.bodyFont, color: theme.ink,
-      }}>
-        {!node ? (
-          <Loading theme={theme} />
-        ) : isStory ? (
-          <StoryBody node={node} theme={theme} isCurrent={isCurrent}/>
-        ) : node.deleted ? (
-          <div style={{ color: theme.inkFaint, fontStyle: "italic" }}>[deleted]</div>
-        ) : node.dead ? (
-          <div style={{ color: theme.inkFaint, fontStyle: "italic" }}>[dead]</div>
-        ) : (
-          <div style={{ whiteSpace: "pre-wrap", textWrap: "pretty" }}>
-            {cleanCommentText(node.text)}
-          </div>
-        )}
+    <div className="entry-head">
+      {node ? (
+        <>
+          <span className="by">{node.by || "[deleted]"}</span>
+          <span className="num">{relTime(node.time)}</span>
+        </>
+      ) : <span className="skel" style={{ width: 90, marginTop: 2 }} />}
+      {aside && <span className="aside num">{aside}</span>}
+      {children}
+    </div>
+  );
+}
+
+function NodeText({ node }) {
+  if (!node) {
+    return (
+      <div aria-label="Loading">
+        {[100, 94, 97, 60].map((w, i) => (
+          <span key={i} className="skel" style={{ width: `${w}%`, marginTop: i ? 9 : 4 }} />
+        ))}
       </div>
-      <CellFooter theme={theme} node={node} role={role} clickable={clickable}
-                  hover={isHot} alreadyVisited={alreadyVisited}/>
-    </div>
-  );
+    );
+  }
+  if (node.deleted) return <p className="muted" style={{ margin: 0 }}>Comment deleted.</p>;
+  if (node.dead) return <p className="muted" style={{ margin: 0 }}>Comment flagged.</p>;
+  return <HNText html={node.text} />;
 }
 
-function CellHeader({ theme, node, role, orderLabel, showUpChevron, onUp, isMobile }) {
-  const isCurrent = role === "current";
-  const isStory = node && node.type === "story";
-  return (
-    <div style={{
-      display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap",
-      padding: isCurrent
-        ? (isMobile ? "8px 12px" : "12px 20px")
-        : (isMobile ? "6px 10px" : "10px 16px"),
-      borderBottom: `1px ${theme.strokeStyle} ${theme.ink}`,
-      fontFamily: theme.monoFont, fontSize: isMobile ? 10 : 11, letterSpacing: "0.04em",
-      textTransform: "uppercase", color: theme.inkSoft, flexShrink: 0,
-    }}>
-      {isCurrent && showUpChevron && (
-        <button onClick={(e) => { e.stopPropagation(); onUp && onUp(); }}
-          title="Up to parent (↑)" style={{
-            width: 22, height: 22, display: "flex", alignItems: "center", justifyContent: "center",
-            background: "transparent", border: `1px ${theme.strokeStyle} ${theme.ink}`,
-            borderRadius: theme.cellRadius, color: theme.ink, cursor: "pointer",
-            padding: 0, fontFamily: theme.monoFont, fontSize: 14, lineHeight: 1,
-          }}>↑</button>
-      )}
-      {!node ? (
-        <span style={{ color: theme.inkFaint }}>loading…</span>
-      ) : isStory ? (
-        <>
-          <span style={{ color: theme.accent, fontWeight: 600 }}>STORY</span>
-          <span>·</span><span>▲ {node.score || 0}</span>
-          <span>·</span><span>{node.by}</span>
-          <span>·</span><span>{relTime(node.time)}</span>
-          <span style={{ marginLeft: "auto" }}>{node.descendants ?? 0} comments</span>
-        </>
-      ) : (
-        <>
-          <span style={{ color: theme.accent, fontWeight: 600 }}>{node.by || "anon"}</span>
-          <span>·</span><span>{relTime(node.time)}</span>
-          {orderLabel && <span style={{ marginLeft: "auto", color: theme.inkFaint }}>{orderLabel}</span>}
-          {!orderLabel && isCurrent && (
-            <span style={{ marginLeft: "auto", color: theme.inkFaint }}>
-              {(node.kids || []).length} {(node.kids || []).length === 1 ? "reply" : "replies"}
-            </span>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
-
-function CellFooter({ theme, node, role, clickable, hover, alreadyVisited }) {
-  if (role === "current") return null;
+function ParentEntry({ node }) {
+  const isStory = node && node.type !== "comment";
   const n = node ? (node.kids || []).length : 0;
   return (
-    <div style={{
-      padding: "8px 16px 10px", borderTop: `1px ${theme.strokeStyle} ${theme.ink}`,
-      fontFamily: theme.monoFont, fontSize: 10.5, letterSpacing: "0.04em",
-      textTransform: "uppercase", color: hover ? theme.ink : theme.inkSoft,
-      display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0,
-    }}>
-      <span>{node ? (n === 0 ? "leaf · no replies" : `${n} ${n === 1 ? "reply" : "replies"} below`) : "…"}</span>
-      {clickable && (
-        <span style={{
-          color: alreadyVisited ? theme.inkFaint : theme.accent, fontWeight: 600,
-          transition: "transform 120ms", transform: hover ? "translateX(3px)" : "translateX(0)",
-          opacity: alreadyVisited ? 0.65 : 1,
-        }}>
-          {alreadyVisited ? "revisit ↓" : "dive in ↓"}
-        </span>
-      )}
+    <div className="entry parent-entry">
+      {!isStory && <EntryHead node={node} aside={node ? plural(n, "reply", "replies") : null} />}
+      <div className="entry-body" data-cell-body="1">
+        {isStory ? <StoryBody node={node} /> : <NodeText node={node} />}
+      </div>
     </div>
   );
 }
 
-function StoryBody({ node, theme, isCurrent }) {
+function ChildEntry({ node, hot, isMobile, visited, order, total, onDescend, onExpand }) {
+  const n = node ? (node.kids || []).length : 0;
   return (
-    <div>
-      <h1 style={{
-        fontFamily: theme.headFont,
-        fontSize: `clamp(22px, ${isCurrent ? "5.2vw" : "3.8vw"}, ${isCurrent ? 44 : 30}px)`,
-        lineHeight: 1.05, margin: 0, marginBottom: 12, color: theme.ink, textWrap: "balance",
-        letterSpacing: theme.variant === "mono" ? "-0.02em" : "0",
-      }}>
-        {node.title}
-      </h1>
-      {node.url && (
-        <div style={{
-          fontFamily: theme.monoFont, fontSize: 12, color: theme.inkSoft,
-          marginBottom: 16, textDecoration: "underline", textUnderlineOffset: 3,
-          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-        }}>
-          <a href={node.url} target="_blank" rel="noreferrer"
-             style={{ color: "inherit", textDecoration: "inherit" }}
-             onClick={(e) => e.stopPropagation()}>
-            ({domainOf(node.url)})
-          </a>
-        </div>
-      )}
-      {node.text && (
-        <p style={{ margin: 0, textWrap: "pretty" }}>{cleanCommentText(node.text)}</p>
-      )}
+    <div className={cls("entry child", hot && "hot")} onClick={onDescend}
+         aria-label={node ? `Reply ${order} of ${total}, by ${node.by || "deleted"}` : undefined}>
+      <EntryHead node={node} aside={!isMobile ? `${order} of ${total}` : null}>
+        {isMobile && onExpand && (
+          <button className="up-hint" style={{ marginLeft: "auto" }} aria-label="Read full width"
+                  onClick={(e) => { e.stopPropagation(); onExpand(); }}
+                  onTouchStart={stop}>
+            <Icon name="expand" className="icon sm" />
+          </button>
+        )}
+      </EntryHead>
+      <div className="entry-body" data-cell-body="1">
+        <NodeText node={node} />
+      </div>
+      <div className={cls("entry-foot", node && !n && "leaf")}>
+        {!node ? <span className="skel" style={{ width: 70 }} />
+          : n ? (
+            <>
+              <span className="num">{plural(n, "reply", "replies")}{visited && <span className="seen"> · seen</span>}</span>
+              <Icon name="down" className="icon sm" />
+            </>
+          ) : <span>No replies</span>}
+      </div>
     </div>
   );
 }
 
-// ─── Long-press preview overlay ─────────────────────────────────────────────
-function PreviewOverlay({ node, theme, onClose }) {
+function StoryBody({ node }) {
+  return (
+    <div className="story">
+      <h1 className="story-title">{node.title}</h1>
+      {node.url && (
+        <a className="story-link" href={node.url} target="_blank" rel="noreferrer noopener" onClick={stop}>
+          <span>{domainOf(node.url)}</span><Icon name="external" className="icon sm" />
+        </a>
+      )}
+      <div className="story-meta num">
+        <span>{plural(node.score || 0, "point", "points")}</span><span>·</span>
+        <span>{node.by}</span><span>·</span>
+        <span>{ago(node.time)}</span><span>·</span>
+        <span>{plural(node.descendants ?? 0, "comment", "comments")}</span>
+      </div>
+      {node.text && <div className="story-text"><HNText html={node.text} /></div>}
+    </div>
+  );
+}
+
+// ─── Preview sheet (long-press or expand) ───────────────────────────────────
+function PreviewSheet({ node, onClose, onOpen }) {
   useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const isStory = node && node.type === "story";
+  const n = (node.kids || []).length;
   return (
-    <div
-      onClick={onClose}
-      style={{
-        position: "fixed", inset: 0, zIndex: 100,
-        background: "rgba(0,0,0,0.45)",
-        display: "flex", alignItems: "flex-end", justifyContent: "center",
-        animation: "fadeIn 180ms ease-out",
-      }}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          background: theme.bg, color: theme.ink,
-          width: "100%", maxWidth: 720, maxHeight: "85vh",
-          border: `${theme.borderStyle} ${theme.ink}`, borderStyle: theme.strokeStyle,
-          borderRadius: `${theme.cellRadius * 2}px ${theme.cellRadius * 2}px 0 0`,
-          boxShadow: theme.variant !== "mono" ? `0 -8px 0 ${theme.accent}` : "none",
-          display: "flex", flexDirection: "column",
-          animation: "slideFromBelow 240ms cubic-bezier(.2,.7,.2,1)",
-        }}
-      >
-        <div style={{
-          display: "flex", alignItems: "center", gap: 10,
-          padding: "10px 16px",
-          borderBottom: `1px ${theme.strokeStyle} ${theme.ink}`,
-          fontFamily: theme.monoFont, fontSize: 11, letterSpacing: "0.06em",
-          textTransform: "uppercase", color: theme.inkSoft,
-        }}>
-          <span style={{ color: theme.accent, fontWeight: 600 }}>preview</span>
-          <span>·</span>
-          <span>{node.by || "anon"}</span>
-          <span>·</span>
-          <span>{relTime(node.time)}</span>
-          <button onClick={onClose} style={{
-            marginLeft: "auto",
-            background: "none", border: `1px ${theme.strokeStyle} ${theme.ink}`,
-            color: theme.ink, fontFamily: theme.monoFont, fontSize: 11,
-            padding: "4px 10px", borderRadius: theme.cellRadius, cursor: "pointer",
-            letterSpacing: "0.06em", textTransform: "uppercase",
-          }}>close</button>
+    <div className="sheet-scrim" onClick={onClose} onTouchStart={stop} onTouchEnd={stop}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label={`Reply by ${node.by || "deleted"}`}
+           onClick={stop}>
+        <div className="sheet-grip" aria-hidden="true" />
+        <div className="sheet-head">
+          <span className="by">{node.by || "[deleted]"}</span>
+          <span className="num">{ago(node.time)}</span>
+          <button className="btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button>
         </div>
-        <div style={{
-          flex: 1, overflowY: "auto", padding: "16px 20px 24px",
-          fontFamily: theme.bodyFont, fontSize: 17, lineHeight: 1.5,
-        }}>
-          {isStory ? (
-            <StoryBody node={node} theme={theme} isCurrent />
-          ) : (
-            <div style={{ whiteSpace: "pre-wrap", textWrap: "pretty" }}>
-              {cleanCommentText(node.text)}
-            </div>
-          )}
-        </div>
-        <div style={{
-          padding: "8px 16px 12px",
-          borderTop: `1px ${theme.strokeStyle} ${theme.ink}`,
-          fontFamily: theme.monoFont, fontSize: 10.5,
-          letterSpacing: "0.06em", textTransform: "uppercase", color: theme.inkSoft,
-          display: "flex", justifyContent: "space-between",
-        }}>
-          <span>{(node.kids || []).length} replies below</span>
-          <span style={{ color: theme.inkFaint }}>tap outside or esc to dismiss</span>
+        <div className="sheet-body"><NodeText node={node} /></div>
+        <div className="sheet-foot">
+          <button className="btn" onClick={onClose}>Close</button>
+          <button className="btn primary" onClick={onOpen} disabled={!n}>
+            {n ? `Open ${plural(n, "reply", "replies")}` : "No replies"}
+          </button>
         </div>
       </div>
     </div>
-  );
-}
-
-function EmptyCell({ theme, label, dim }) {
-  return (
-    <div style={{
-      width: "100%", height: "100%",
-      border: `${theme.borderStyle} ${dim ? theme.inkFaint : theme.ink}`,
-      borderStyle: "dashed", borderRadius: theme.cellRadius, background: "transparent",
-      display: "flex", alignItems: "center", justifyContent: "center",
-      color: dim ? theme.inkFaint : theme.inkSoft, fontFamily: theme.monoFont,
-      fontSize: 12, letterSpacing: "0.06em", textTransform: "uppercase",
-      opacity: dim ? 0.5 : 1,
-    }}>{label}</div>
-  );
-}
-
-function Loading({ theme }) {
-  return (
-    <div style={{
-      display: "flex", alignItems: "center", justifyContent: "center",
-      height: "100%", color: theme.inkFaint, fontFamily: theme.monoFont,
-      fontSize: 12, letterSpacing: "0.1em", textTransform: "uppercase",
-      animation: "shimmer 1.4s ease-in-out infinite",
-    }}>fetching from hn…</div>
-  );
-}
-
-// ─── Pagination dots ────────────────────────────────────────────────────────
-function PairDots({ theme, numPairs, page, onPrev, onNext }) {
-  return (
-    <div style={{
-      position: "absolute", bottom: 6, left: "50%", transform: "translateX(-50%)",
-      display: "flex", alignItems: "center", gap: 10, padding: "4px 12px",
-      background: theme.bg, border: `1px ${theme.strokeStyle} ${theme.ink}`,
-      borderRadius: 999, fontFamily: theme.monoFont, fontSize: 10,
-      letterSpacing: "0.06em", textTransform: "uppercase", color: theme.inkSoft, zIndex: 5,
-    }}>
-      <button onClick={onPrev} disabled={page === 0} style={{
-        background: "none", border: "none",
-        color: page === 0 ? theme.inkFaint : theme.ink,
-        cursor: page === 0 ? "default" : "pointer",
-        fontFamily: theme.monoFont, fontSize: 14, padding: "0 4px",
-      }}>←</button>
-      <div style={{ display: "flex", gap: 6 }}>
-        {Array.from({ length: numPairs }).map((_, i) => (
-          <div key={i} style={{
-            width: i === page ? 16 : 6, height: 6, borderRadius: 3,
-            background: i === page ? theme.ink : theme.inkFaint, transition: "all 180ms",
-          }}/>
-        ))}
-      </div>
-      <button onClick={onNext} disabled={page >= numPairs - 1} style={{
-        background: "none", border: "none",
-        color: page >= numPairs - 1 ? theme.inkFaint : theme.ink,
-        cursor: page >= numPairs - 1 ? "default" : "pointer",
-        fontFamily: theme.monoFont, fontSize: 14, padding: "0 4px",
-      }}>→</button>
-    </div>
-  );
-}
-
-// ─── Breadcrumb ─────────────────────────────────────────────────────────────
-function Breadcrumb({ path, theme, onJump, exitLabel, onExit, exitHintVisible }) {
-  return (
-    <div style={{
-      position: "fixed", top: 0, left: 0, right: 0,
-      display: "flex", justifyContent: "center", pointerEvents: "none", zIndex: 10,
-    }}>
-      <div style={{
-        pointerEvents: "auto",
-        display: "flex", alignItems: "center", gap: 10, padding: "6px 14px",
-        background: theme.bg, border: `1px ${theme.strokeStyle} ${theme.ink}`,
-        borderTop: "none", borderRadius: `0 0 ${theme.cellRadius}px ${theme.cellRadius}px`,
-        fontFamily: theme.monoFont, fontSize: 11, letterSpacing: "0.06em",
-        textTransform: "uppercase", color: theme.inkSoft, maxWidth: "70vw",
-      }}>
-        {exitLabel && onExit && (
-          <>
-            <button onClick={onExit} title={`Back to ${exitLabel}`} style={{
-              background: "none", border: "none", fontFamily: theme.monoFont, fontSize: 11,
-              letterSpacing: "0.06em", textTransform: "uppercase",
-              color: exitHintVisible ? theme.accent : theme.inkSoft, cursor: "pointer",
-              padding: 0, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center",
-              gap: 4, position: "relative", transition: "color 160ms",
-            }}>
-              <span style={{ fontSize: 13, lineHeight: 1 }}>‹</span> {exitLabel}
-              {exitHintVisible && (
-                <span style={{
-                  position: "absolute", top: "calc(100% + 10px)", left: "50%",
-                  transform: "translateX(-50%)",
-                  background: theme.ink, color: theme.bg,
-                  padding: "6px 10px", borderRadius: 4, fontSize: 10.5,
-                  letterSpacing: "0.06em", fontFamily: theme.monoFont,
-                  textTransform: "uppercase", whiteSpace: "nowrap",
-                  pointerEvents: "none", zIndex: 20,
-                }}>press again to leave</span>
-              )}
-            </button>
-            <span style={{ color: theme.inkFaint }}>›</span>
-          </>
-        )}
-        <BreadcrumbChain path={path} theme={theme} onJump={onJump} />
-      </div>
-    </div>
-  );
-}
-
-function BreadcrumbChain({ path, theme, onJump }) {
-  return (
-    <>
-      {path.map((id, i) => {
-        const isLast = i === path.length - 1;
-        return (
-          <React.Fragment key={i}>
-            <BreadcrumbDot id={id} theme={theme} isStory={i === 0} isLast={isLast}
-              onClick={() => !isLast && onJump(path.slice(0, i + 1))}/>
-            {!isLast && <span style={{ color: theme.inkFaint }}>›</span>}
-          </React.Fragment>
-        );
-      })}
-    </>
-  );
-}
-function BreadcrumbDot({ id, theme, isStory, isLast, onClick }) {
-  const { item } = useItem(id);
-  const label = isStory ? "story" : (item ? (item.by || "anon") : "…");
-  return (
-    <button onClick={onClick} disabled={isLast} style={{
-      background: "none", border: "none", fontFamily: theme.monoFont, fontSize: 11,
-      letterSpacing: "0.06em", textTransform: "uppercase",
-      color: isLast ? theme.ink : theme.inkSoft,
-      cursor: isLast ? "default" : "pointer", padding: 0, whiteSpace: "nowrap",
-    }}>{label}</button>
-  );
-}
-
-// ─── Hints rail ─────────────────────────────────────────────────────────────
-function Hints({ theme, hasParent, numChildren, numPairs, page, focus, hasRight, canExit }) {
-  const Pill = ({ children, dim }) => (
-    <span style={{
-      padding: "3px 8px", border: `1px ${theme.strokeStyle} ${dim ? theme.inkFaint : theme.ink}`,
-      borderRadius: theme.cellRadius, fontFamily: theme.monoFont, fontSize: 10,
-      letterSpacing: "0.06em", textTransform: "uppercase",
-      color: dim ? theme.inkFaint : theme.ink, opacity: dim ? 0.55 : 1,
-      whiteSpace: "nowrap",
-    }}>{children}</span>
-  );
-  const leftLabel = focus === "right" ? "focus left" : (page > 0 ? "prev pair" : "—");
-  const rightLabel = focus === "left" && hasRight ? "focus right" : (page < numPairs - 1 ? "next pair" : "—");
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-      <Pill dim={!numChildren}>↓ dive in</Pill>
-      <Pill dim={!hasParent}>↑ back up</Pill>
-      <Pill dim={leftLabel === "—"}>← {leftLabel}</Pill>
-      <Pill dim={rightLabel === "—"}>→ {rightLabel}</Pill>
-      <Pill dim={!canExit}>esc library</Pill>
-    </div>
-  );
-}
-
-// ─── Progress bar (per-thread % seen) ───────────────────────────────────────
-function ProgressBar({ theme, seen, total }) {
-  // We can't enumerate the whole tree without fetching it (which would defeat
-  // caching). Use story.descendants + 1 (root) as the denominator and count
-  // any seen ids that we've actually loaded.
-  const seenInThread = useMemo(() => {
-    let n = 0;
-    for (const id of seen) if (memCache.has(+id) || memCache.has(id)) n++;
-    return n;
-  }, [seen, total]);
-  const denom = Math.max(1, total);
-  const pct = Math.min(100, Math.round((seenInThread / denom) * 100));
-  return (
-    <div style={{
-      display: "flex", alignItems: "center", gap: 8,
-      fontFamily: theme.monoFont, fontSize: 10, letterSpacing: "0.06em",
-      textTransform: "uppercase", color: theme.inkSoft,
-    }}>
-      <span>read</span>
-      <div style={{
-        width: 96, height: 6, background: theme.cellBgActive,
-        border: `1px ${theme.strokeStyle} ${theme.ink}`, borderRadius: 3, overflow: "hidden",
-      }}>
-        <div style={{ width: `${pct}%`, height: "100%", background: theme.accent, transition: "width 240ms" }}/>
-      </div>
-      <span>{pct}%</span>
-    </div>
-  );
-}
-
-function CacheBadge({ theme }) {
-  const [n, setN] = useState(memCache.size);
-  useEffect(() => {
-    const t = setInterval(() => setN(memCache.size), 1000);
-    return () => clearInterval(t);
-  }, []);
-  return (
-    <div title="Items cached this session" style={{
-      fontFamily: theme.monoFont, fontSize: 10, letterSpacing: "0.06em",
-      textTransform: "uppercase", color: theme.inkFaint,
-      padding: "3px 8px", border: `1px ${theme.strokeStyle} ${theme.inkFaint}`,
-      borderRadius: theme.cellRadius,
-    }}>cache · {n}</div>
   );
 }
 
